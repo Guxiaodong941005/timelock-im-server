@@ -15,6 +15,7 @@ import com.pb.main.im.entity.ImMessage;
 import com.pb.main.im.mapper.ImConversationMapper;
 import com.pb.main.im.mapper.ImMessageMapper;
 import com.pb.main.im.push.ApnsPushService;
+import com.pb.main.im.push.ImPushRouter;
 import com.pb.main.im.constant.IMCommand;
 import com.pb.main.im.dto.ImClearHistoryDto;
 import com.pb.main.im.entity.ImConversation;
@@ -87,6 +88,9 @@ public class IMServiceUnitTest {
 
     @Mock
     private ApnsPushService apnsPushService;
+
+    @Mock
+    private ImPushRouter imPushRouter;
 
     @Mock
     private TaskScheduler taskScheduler;
@@ -1217,35 +1221,34 @@ public class IMServiceUnitTest {
     @Test
     public void testOfflinePush_BadgeIsReceiverTotalUnread() {
         ImMsgSendDto sendDto = stubOfflineTextSend("push_badge_1", "在吗");
-        when(sessionManager.getDeviceToken("user1002")).thenReturn("receiverToken");
+        when(imPushRouter.isOfflinePushAvailable("user1002")).thenReturn(true);
         when(conversationMapper.selectTotalUnread("user1002")).thenReturn(5L);
 
         imService.sendPeerMessage(sendDto);
 
-        Mockito.verify(apnsPushService).sendPushNotification(eq("receiverToken"), any(), eq("在吗"), eq("user1001_user1002"), eq(5));
+        Mockito.verify(imPushRouter).sendOfflinePush(eq("user1002"), any(), eq("在吗"), eq("user1001_user1002"), eq(5));
     }
 
     @Test
     public void testOfflinePush_BadgeFallsBackToOneWhenCountUnavailable() {
         ImMsgSendDto sendDto = stubOfflineTextSend("push_badge_2", "hello");
-        when(sessionManager.getDeviceToken("user1002")).thenReturn("receiverToken");
+        when(imPushRouter.isOfflinePushAvailable("user1002")).thenReturn(true);
         when(conversationMapper.selectTotalUnread("user1002")).thenThrow(new RuntimeException("db down"));
 
         ImMsgSendAckVO ack = imService.sendPeerMessage(sendDto);
 
         // 角标查询失败不能影响发送结果
         Assert.assertEquals("msg_push_badge_2", ack.getMsgId());
-        Mockito.verify(apnsPushService).sendPushNotification(eq("receiverToken"), any(), eq("hello"), eq("user1001_user1002"), eq(1));
+        Mockito.verify(imPushRouter).sendOfflinePush(eq("user1002"), any(), eq("hello"), eq("user1001_user1002"), eq(1));
     }
 
     @Test
     public void testOfflinePush_SkippedWhenReceiverHasNoDeviceToken() {
         ImMsgSendDto sendDto = stubOfflineTextSend("push_badge_3", "hello");
-        when(sessionManager.getDeviceToken("user1002")).thenReturn(null);
 
         imService.sendPeerMessage(sendDto);
 
-        Mockito.verify(apnsPushService, Mockito.never()).sendPushNotification(any(), any(), any(), any(), Mockito.anyInt());
+        Mockito.verify(imPushRouter, Mockito.never()).sendOfflinePush(any(), any(), any(), any(), Mockito.anyInt());
         Mockito.verify(conversationMapper, Mockito.never()).selectTotalUnread(any());
     }
 
@@ -1274,7 +1277,7 @@ public class IMServiceUnitTest {
             return null;
         }).when(values).set(any(), eq("1"), eq(30L), eq(TimeUnit.SECONDS));
         when(redis.delete(Mockito.anyString())).thenAnswer(call -> pending.remove(call.getArgument(0)));
-        when(apnsPushService.isClientAvailable()).thenReturn(true);
+        when(imPushRouter.isOfflinePushAvailable("user1002")).thenReturn(true);
         when(sessionManager.getDeviceToken("user1002")).thenReturn("originalToken");
         when(sessionManager.sendPacket(eq("user1002"), any())).thenAnswer(call -> {
             if (immediateAck) imService.acknowledgePush("user1002", "msg_waiting");
@@ -1283,7 +1286,7 @@ public class IMServiceUnitTest {
         Assert.assertEquals("msg_waiting", imService.sendPeerMessage(sendDto).getMsgId());
         ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
         Mockito.verify(taskScheduler).schedule(task.capture(), any(Date.class));
-        Mockito.verify(apnsPushService, Mockito.never()).sendPushNotification(any(), any(), any(), any(), Mockito.anyInt());
+        Mockito.verify(imPushRouter, Mockito.never()).sendOfflinePush(any(), any(), any(), any(), Mockito.anyInt());
         return task.getValue();
     }
 
@@ -1291,7 +1294,7 @@ public class IMServiceUnitTest {
     public void immediatePushAckPreventsFallback() {
         scheduleOnlinePush(true).run();
         Mockito.verify(messageMapper, Mockito.never()).countUnreadForPush(any(), any());
-        Mockito.verify(apnsPushService, Mockito.never()).sendPushNotification(any(), any(), any(), any(), Mockito.anyInt());
+        Mockito.verify(imPushRouter, Mockito.never()).sendOfflinePush(any(), any(), any(), any(), Mockito.anyInt());
     }
 
     @Test
@@ -1301,7 +1304,7 @@ public class IMServiceUnitTest {
         when(messageMapper.countUnreadForPush("user1002", "msg_waiting")).thenReturn(1);
         timeout.run();
         timeout.run();
-        Mockito.verify(apnsPushService).sendPushNotification(eq("originalToken"), any(), eq("hello"), eq("user1001_user1002"), eq(1));
+        Mockito.verify(imPushRouter).sendOfflinePush(eq("user1002"), any(), eq("hello"), eq("user1001_user1002"), eq(1));
     }
 
     @Test
@@ -1309,7 +1312,7 @@ public class IMServiceUnitTest {
         Runnable timeout = scheduleOnlinePush(false);
         when(messageMapper.countUnreadForPush("user1002", "msg_waiting")).thenReturn(0);
         timeout.run();
-        Mockito.verify(apnsPushService, Mockito.never()).sendPushNotification(any(), any(), any(), any(), Mockito.anyInt());
+        Mockito.verify(imPushRouter, Mockito.never()).sendOfflinePush(any(), any(), any(), any(), Mockito.anyInt());
     }
 
     @Test
@@ -1318,7 +1321,7 @@ public class IMServiceUnitTest {
         when(messageMapper.countUnreadForPush("user1002", "msg_waiting")).thenReturn(1);
         when(sessionManager.getDeviceToken("user1002")).thenReturn("newToken");
         timeout.run();
-        Mockito.verify(apnsPushService, Mockito.never()).sendPushNotification(any(), any(), any(), any(), Mockito.anyInt());
+        Mockito.verify(imPushRouter, Mockito.never()).sendOfflinePush(any(), any(), any(), any(), Mockito.anyInt());
     }
 
     @Test
@@ -1328,6 +1331,6 @@ public class IMServiceUnitTest {
 
         imService.sendPeerMessage(sendDto);
 
-        Mockito.verify(apnsPushService, Mockito.never()).sendPushNotification(any(), any(), any(), any(), Mockito.anyInt());
+        Mockito.verify(imPushRouter, Mockito.never()).sendOfflinePush(any(), any(), any(), any(), Mockito.anyInt());
     }
 }

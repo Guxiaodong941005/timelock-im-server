@@ -178,6 +178,8 @@ public class SpringWebSocketHandler extends TextWebSocketHandler {
         String userId = data.getString("userId");
         String token = data.getString("token");
         String deviceToken = data.getString("deviceToken");
+        String devicePlatform = data.getString("devicePlatform");
+        String pushChannel = data.getString("pushChannel");
 
         // 同一连接允许重复 AUTH (重新绑定 deviceToken)，但不允许中途换账号：否则旧账号的路由仍指向本连接
         String boundUserId = (String) session.getAttributes().get(SessionManager.SPRING_WS_USER_ID);
@@ -190,7 +192,7 @@ public class SpringWebSocketHandler extends TextWebSocketHandler {
 
         boolean valid = imService.verifyToken(userId, token);
         if (valid) {
-            sessionManager.bindSpringSession(userId, session, deviceToken);
+            sessionManager.bindSpringSession(userId, session, deviceToken, devicePlatform, pushChannel);
 
             Map<String, Object> ackData = new HashMap<>();
             ackData.put("userId", userId);

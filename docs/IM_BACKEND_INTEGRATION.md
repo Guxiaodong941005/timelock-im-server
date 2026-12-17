@@ -171,6 +171,81 @@ APNS_P12_PASSWORD=xxxx
 
 `APNS_PRODUCTION` 配反会出现 `BadDeviceToken`。
 
+### 4.4 国内 Android 厂商离线推送
+
+服务端内置自研厂商推送路由 (`ImPushRouter`)，**不接 FCM、不依赖任何第三方聚合推送服务**。客户端 AUTH 上报 `devicePlatform` + `pushChannel` 后，离线消息按通道分发到对应厂商推送服务：
+
+| pushChannel | 厂商 | 需要的凭证 (全部经环境变量注入) |
+| --- | --- | --- |
+| `huawei` | 华为 Push Kit | `IM_PUSH_HUAWEI_CLIENT_ID` / `IM_PUSH_HUAWEI_CLIENT_SECRET` (AGC 项目设置的 OAuth2.0 客户端凭据) |
+| `honor` | 荣耀推送 | `IM_PUSH_HONOR_APP_ID` / `IM_PUSH_HONOR_CLIENT_ID` / `IM_PUSH_HONOR_CLIENT_SECRET` |
+| `xiaomi` | 小米 MiPush | `IM_PUSH_XIAOMI_APP_SECRET` / `IM_PUSH_XIAOMI_PACKAGE_NAME` (App 包名) |
+| `oppo` | OPPO PUSH | `IM_PUSH_OPPO_APP_KEY` / `IM_PUSH_OPPO_MASTER_SECRET` |
+| `vivo` | vivo 推送 | `IM_PUSH_VIVO_APP_ID` / `IM_PUSH_VIVO_APP_KEY` / `IM_PUSH_VIVO_APP_SECRET` |
+| `meizu` | 魅族 Flyme 推送 | `IM_PUSH_MEIZU_APP_ID` / `IM_PUSH_MEIZU_APP_SECRET` |
+
+未配置凭证的通道在启动时降级为不可用：该通道用户的离线推送跳过并告警，不影响消息链路其余部分。
+
+#### 4.4.1 配置示例
+
+```bash
+# 华为
+IM_PUSH_HUAWEI_CLIENT_ID=103xxxxxx
+IM_PUSH_HUAWEI_CLIENT_SECRET=xxxx
+# 可选：自研 IM 在 AGC 申请"服务与通讯"类目后配置，未申请留空 (走营销配额，可能限频)
+IM_PUSH_HUAWEI_CATEGORY=IM
+# 可选：通知点击行为，默认 3 (启动应用)；1 为自定义 intent action，需同时配置：
+IM_PUSH_HUAWEI_CLICK_ACTION_TYPE=3
+IM_PUSH_HUAWEI_CLICK_ACTION=
+
+# 荣耀
+IM_PUSH_HONOR_APP_ID=xxxx
+IM_PUSH_HONOR_CLIENT_ID=xxxx
+IM_PUSH_HONOR_CLIENT_SECRET=xxxx
+
+# 小米
+IM_PUSH_XIAOMI_APP_SECRET=xxxx
+IM_PUSH_XIAOMI_PACKAGE_NAME=com.example.app
+# 可选：MIUI 通知渠道 (客户端需创建同名 channel)
+IM_PUSH_XIAOMI_CHANNEL_ID=im_chat
+
+# OPPO
+IM_PUSH_OPPO_APP_KEY=xxxx
+IM_PUSH_OPPO_MASTER_SECRET=xxxx
+IM_PUSH_OPPO_CHANNEL_ID=im_chat
+
+# vivo
+IM_PUSH_VIVO_APP_ID=10004
+IM_PUSH_VIVO_APP_KEY=xxxx
+IM_PUSH_VIVO_APP_SECRET=xxxx
+# 可选：0 运营消息 / 1 系统消息。IM 聊天应申请系统消息权限后填 1
+IM_PUSH_VIVO_CLASSIFICATION=1
+
+# 魅族
+IM_PUSH_MEIZU_APP_ID=xxxx
+IM_PUSH_MEIZU_APP_SECRET=xxxx
+```
+
+`application.yml` 侧对应 `im.push.<channel>.*` 配置项，使用环境变量占位，**严禁把 appSecret/masterSecret 直接写入仓库**。
+
+#### 4.4.2 路由与降级规则
+
+- 显式 `pushChannel` 优先；iOS 未上报通道时兜底 APNs (兼容老客户端)。
+- Android 设备未上报通道或通道无法识别：**明确拒绝误发 APNs**，日志告警提示接入方。
+- 厂商明确反馈 token 失效 (卸载/解订阅) 时自动摘除绑定，与 APNs 410 处理一致。
+- 鉴权令牌 (华为/荣耀/OPPO/vivo) 自动缓存并按 80% 有效期提前刷新，过期/鉴权失败自动重取。
+- 厂商 HTTP 推送在独立线程池异步执行，不会阻塞消息主链路；推送失败不影响落库与在线 PUSH。
+
+#### 4.4.3 必须知道的厂商配额限制
+
+各家对"运营/营销类"通知栏消息有**每日条数限额**，IM 聊天属于高频场景：
+
+- 华为/荣耀：应在控制台为应用申请"服务与通讯"消息类别 (自研 IM 可申请 IM 类目)
+- vivo：申请"系统消息"权限并把 `IM_PUSH_VIVO_CLASSIFICATION` 设为 1
+- 小米/OPPO：私信类通道需在推送平台申请，否则按公信消息限额
+
+未完成类目申请前，离线推送可能静默限频。这是厂商平台规则，任何自研方案都绕不开。
+
 ---
 
 ## 5. WebSocket 协议
@@ -228,7 +303,9 @@ APNS_P12_PASSWORD=xxxx
   "data": {
     "userId": "10086",
     "token": "业务JWT",
-    "deviceToken": "可选推送设备Token"
+    "deviceToken": "可选推送设备Token",
+    "devicePlatform": "可选: ios / android",
+    "pushChannel": "可选: apns / huawei / xiaomi / oppo / vivo / honor / meizu"
   }
 }
 ```
@@ -240,6 +317,13 @@ APNS_P12_PASSWORD=xxxx
 3. 校验 Redis 中当前登录 Token 与传入 token 完全一致。
 
 成功后连接绑定用户。相同用户再次登录时旧连接收到 `1005 AUTH_KICK` 并被关闭。
+
+推送绑定规则：
+
+- `deviceToken` 与 `devicePlatform`/`pushChannel` 一起存入 Redis 在线会话，保留期与登录态一致。
+- Android 客户端必须同时上报 `devicePlatform=android` 和有效 `pushChannel`，否则离线推送无法路由 (服务端拒绝把 Android token 误发 APNs)。
+- 重复 AUTH 可用于刷新 token 绑定 (如厂商 token 轮换)；不带 token 的 AUTH 会清除旧绑定。
+- 登出或厂商/APNs 反馈 token 失效时绑定被摘除，该设备不再收到此账号的离线推送。
 
 ### 5.4 发送单聊消息
 

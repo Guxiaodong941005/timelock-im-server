@@ -5,6 +5,7 @@ import com.pb.main.im.config.ImRedisConfig;
 import com.pb.main.im.constant.IMCommand;
 import com.pb.main.im.protocol.IMPacket;
 import com.pb.main.im.protocol.ImRouteMessage;
+import com.pb.main.im.push.PushChannel;
 import com.pb.main.util.StringUtil;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelFutureListener;
@@ -49,6 +50,8 @@ public class SessionManager {
     /** deviceToken 唯一归属反向映射：im:device:token:<token> -> userId */
     private static final String DEVICE_TOKEN_KEY_PREFIX = "im:device:token:";
     private static final String FIELD_DEVICE_TOKEN = "deviceToken";
+    private static final String FIELD_DEVICE_PLATFORM = "devicePlatform";
+    private static final String FIELD_PUSH_CHANNEL = "pushChannel";
     private static final String FIELD_ACTIVE_AT = "activeAt";
     /**
      * session hash 与 token 反向映射的保留期。deviceToken 就存在这里，必须与登录态有效期 (1 年) 对齐：
@@ -171,6 +174,13 @@ public class SessionManager {
      * 绑定 Netty Channel 并更新在线状态 (单点登录：先踢旧连接再绑定新连接)
      */
     public void bindNettySession(String userId, Channel channel, String deviceToken) {
+        bindNettySession(userId, channel, deviceToken, null, null);
+    }
+
+    /**
+     * 绑定 Netty Channel (含推送平台/通道)，devicePlatform 为 ios/android，pushChannel 为 apns/huawei/xiaomi/oppo/vivo/honor/meizu
+     */
+    public void bindNettySession(String userId, Channel channel, String deviceToken, String devicePlatform, String pushChannel) {
         if (StringUtil.isEmpty(userId) || channel == null) {
             return;
         }
@@ -190,7 +200,7 @@ public class SessionManager {
             ownerAttr.set(sessionOwner);
         }
         userNettyChannels.put(userId, channel);
-        updateRedisOnlineStatus(userId, true, deviceToken, sessionOwner);
+        updateRedisOnlineStatus(userId, true, deviceToken, sessionOwner, devicePlatform, pushChannel);
 
         // 3. Redis 所有权可见后再通知其他节点踢旧连接
         broadcastKickUser(userId, sessionOwner);
@@ -204,7 +214,7 @@ public class SessionManager {
         if (channel != null) {
             bindNettySession(userId, channel, deviceToken);
         } else {
-            updateRedisOnlineStatus(userId, true, deviceToken, newSessionOwner());
+            updateRedisOnlineStatus(userId, true, deviceToken, newSessionOwner(), null, null);
         }
     }
 
@@ -224,7 +234,7 @@ public class SessionManager {
         if (StringUtil.isNotEmpty(userId)) {
             userNettyChannels.remove(userId, channel);
             if (!Boolean.TRUE.equals(kicked) && !hasLocalConnection(userId)) {
-                updateRedisOnlineStatus(userId, false, null, sessionOwner);
+                updateRedisOnlineStatus(userId, false, null, sessionOwner, null, null);
             }
             log.info("Netty 用户 [{}] 解绑连接, 被动踢线={}", userId, kicked);
         }
@@ -241,6 +251,13 @@ public class SessionManager {
      * 绑定 Spring WebSocketSession (单点登录：先踢旧连接再绑定新连接)
      */
     public void bindSpringSession(String userId, WebSocketSession session, String deviceToken) {
+        bindSpringSession(userId, session, deviceToken, null, null);
+    }
+
+    /**
+     * 绑定 Spring WebSocketSession (含推送平台/通道)
+     */
+    public void bindSpringSession(String userId, WebSocketSession session, String deviceToken, String devicePlatform, String pushChannel) {
         if (StringUtil.isEmpty(userId) || session == null) {
             return;
         }
@@ -254,7 +271,7 @@ public class SessionManager {
         session.getAttributes().put(SPRING_WS_USER_ID, userId);
         session.getAttributes().put(SPRING_WS_SESSION_OWNER, sessionOwner);
         userSpringSessions.put(userId, session);
-        updateRedisOnlineStatus(userId, true, deviceToken, sessionOwner);
+        updateRedisOnlineStatus(userId, true, deviceToken, sessionOwner, devicePlatform, pushChannel);
 
         // 3. Redis 所有权可见后再通知其他节点踢旧连接
         broadcastKickUser(userId, sessionOwner);
@@ -277,7 +294,7 @@ public class SessionManager {
                 userSpringSessions.remove(userId);
             }
             if (!Boolean.TRUE.equals(kicked) && !hasLocalConnection(userId)) {
-                updateRedisOnlineStatus(userId, false, null, sessionOwner);
+                updateRedisOnlineStatus(userId, false, null, sessionOwner, null, null);
             }
             log.info("Spring WS 用户 [{}] 解绑连接: sessionId: {}, 被动踢线={}", userId, session.getId(), kicked);
         }
@@ -380,6 +397,32 @@ public class SessionManager {
     }
 
     /**
+     * 获取用户设备的离线推送绑定快照 (token + 平台 + 通道)，无 token 时返回 null
+     */
+    public com.pb.main.im.push.DevicePushBinding getDevicePushBinding(String userId) {
+        if (StringUtil.isEmpty(userId)) {
+            return null;
+        }
+        try {
+            if (stringRedisTemplate != null) {
+                String sessionKey = SESSION_KEY_PREFIX + userId;
+                Object dt = stringRedisTemplate.opsForHash().get(sessionKey, FIELD_DEVICE_TOKEN);
+                if (dt == null) {
+                    return null;
+                }
+                Object platform = stringRedisTemplate.opsForHash().get(sessionKey, FIELD_DEVICE_PLATFORM);
+                Object channel = stringRedisTemplate.opsForHash().get(sessionKey, FIELD_PUSH_CHANNEL);
+                return new com.pb.main.im.push.DevicePushBinding(String.valueOf(dt),
+                        platform != null ? platform.toString() : null,
+                        channel != null ? channel.toString() : null);
+            }
+        } catch (Exception e) {
+            log.warn("Redis 查询用户 [{}] 推送绑定失败: {}", userId, e.getMessage());
+        }
+        return null;
+    }
+
+    /**
      * 心跳续活：刷新 Redis 中的 activeAt (仅本节点持有该用户连接时)
      */
     public void touchActive(String userId) {
@@ -408,6 +451,8 @@ public class SessionManager {
             String sessionKey = SESSION_KEY_PREFIX + userId;
             Object old = stringRedisTemplate.opsForHash().get(sessionKey, FIELD_DEVICE_TOKEN);
             stringRedisTemplate.opsForHash().delete(sessionKey, FIELD_DEVICE_TOKEN);
+            stringRedisTemplate.opsForHash().delete(sessionKey, FIELD_DEVICE_PLATFORM);
+            stringRedisTemplate.opsForHash().delete(sessionKey, FIELD_PUSH_CHANNEL);
             if (old != null) {
                 releaseDeviceTokenOwnership(String.valueOf(old), userId);
             }
@@ -459,7 +504,7 @@ public class SessionManager {
      * - 本次未带 token：清掉该用户旧 token (换设备未带 token 时旧设备不再收推送)
      * - 带 token：一个 token 只能属于一个 userId，之前属于别人的要从对方 session 中摘除
      */
-    private void bindDeviceToken(String userId, String sessionKey, String deviceToken) {
+    private void bindDeviceToken(String userId, String sessionKey, String deviceToken, String devicePlatform, String pushChannel) {
         try {
             Object oldObj = stringRedisTemplate.opsForHash().get(sessionKey, FIELD_DEVICE_TOKEN);
             String oldToken = oldObj != null ? String.valueOf(oldObj) : null;
@@ -469,6 +514,9 @@ public class SessionManager {
                     stringRedisTemplate.opsForHash().delete(sessionKey, FIELD_DEVICE_TOKEN);
                     releaseDeviceTokenOwnership(oldToken, userId);
                 }
+                // 无 token 时平台/通道一并清除，避免残留错误路由
+                stringRedisTemplate.opsForHash().delete(sessionKey, FIELD_DEVICE_PLATFORM);
+                stringRedisTemplate.opsForHash().delete(sessionKey, FIELD_PUSH_CHANNEL);
                 return;
             }
 
@@ -488,9 +536,34 @@ public class SessionManager {
             }
             stringRedisTemplate.opsForValue().set(tokenKey, userId, SESSION_TTL_DAYS, TimeUnit.DAYS);
             stringRedisTemplate.opsForHash().put(sessionKey, FIELD_DEVICE_TOKEN, deviceToken);
+            putOrDeleteHashField(sessionKey, FIELD_DEVICE_PLATFORM, devicePlatform);
+            putOrDeleteHashField(sessionKey, FIELD_PUSH_CHANNEL, pushChannel);
         } catch (Exception e) {
             log.warn("Redis 维护用户 [{}] deviceToken 归属失败: {}", userId, e.getMessage());
         }
+    }
+
+    private void putOrDeleteHashField(String sessionKey, String field, String value) {
+        if (value != null) {
+            stringRedisTemplate.opsForHash().put(sessionKey, field, value);
+        } else {
+            stringRedisTemplate.opsForHash().delete(sessionKey, field);
+        }
+    }
+
+    /**
+     * 归一化客户端上报的 pushChannel；无法识别时返回 null 并告警 (路由层会按规则降级)
+     */
+    private String normalizePushChannel(String raw, String userId) {
+        String normalized = PushChannel.normalizeChannelName(raw);
+        if (normalized == null) {
+            return null;
+        }
+        if (PushChannel.fromChannelName(normalized) == null) {
+            log.warn("用户 [{}] 上报了未知 pushChannel [{}]，离线推送将无法路由", userId, normalized);
+            return null;
+        }
+        return normalized;
     }
 
     /**
@@ -605,7 +678,8 @@ public class SessionManager {
         }
     }
 
-    private void updateRedisOnlineStatus(String userId, boolean online, String deviceToken, String sessionOwner) {
+    private void updateRedisOnlineStatus(String userId, boolean online, String deviceToken, String sessionOwner,
+                                         String devicePlatform, String pushChannel) {
         try {
             if (stringRedisTemplate != null) {
                 String sessionKey = SESSION_KEY_PREFIX + userId;
@@ -616,7 +690,8 @@ public class SessionManager {
                     values.put(FIELD_ACTIVE_AT, String.valueOf(System.currentTimeMillis()));
                     stringRedisTemplate.opsForHash().putAll(sessionKey, values);
                     String normalizedToken = (deviceToken != null && !deviceToken.trim().isEmpty()) ? deviceToken.trim() : null;
-                    bindDeviceToken(userId, sessionKey, normalizedToken);
+                    bindDeviceToken(userId, sessionKey, normalizedToken,
+                            PushChannel.normalizePlatform(devicePlatform), normalizePushChannel(pushChannel, userId));
                     stringRedisTemplate.expire(sessionKey, SESSION_TTL_DAYS, TimeUnit.DAYS);
                 } else if (StringUtil.isNotEmpty(sessionOwner)) {
                     DefaultRedisScript<Long> script = new DefaultRedisScript<>();

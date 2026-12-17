@@ -116,6 +116,8 @@ public class IMWebSocketFrameHandler extends SimpleChannelInboundHandler<TextWeb
         String userId = data.getString("userId");
         String token = data.getString("token");
         String deviceToken = data.getString("deviceToken");
+        String devicePlatform = data.getString("devicePlatform");
+        String pushChannel = data.getString("pushChannel");
 
         // 同一连接允许重复 AUTH (重新绑定 deviceToken)，但不允许中途换账号：否则旧账号的路由仍指向本连接
         String boundUserId = sessionManager.getUserIdByChannel(ctx.channel());
@@ -129,7 +131,7 @@ public class IMWebSocketFrameHandler extends SimpleChannelInboundHandler<TextWeb
 
         boolean valid = imService.verifyToken(userId, token);
         if (valid) {
-            sessionManager.bindNettySession(userId, ctx.channel(), deviceToken);
+            sessionManager.bindNettySession(userId, ctx.channel(), deviceToken, devicePlatform, pushChannel);
             Map<String, Object> ackData = new HashMap<>();
             ackData.put("userId", userId);
             ackData.put("apnsEnvironment", imService.apnsEnvironmentFor(userId, deviceToken));

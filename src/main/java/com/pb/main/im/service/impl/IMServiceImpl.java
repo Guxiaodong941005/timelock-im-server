@@ -22,6 +22,7 @@ import com.pb.main.im.mapper.ImConversationMapper;
 import com.pb.main.im.mapper.ImMessageMapper;
 import com.pb.main.im.protocol.IMPacket;
 import com.pb.main.im.push.ApnsPushService;
+import com.pb.main.im.push.ImPushRouter;
 import com.pb.main.im.service.IMService;
 import com.pb.main.im.service.ImPersistenceService;
 import com.pb.main.im.service.ImSeqConflictException;
@@ -97,6 +98,8 @@ public class IMServiceImpl implements IMService {
 
     @Autowired
     private ApnsPushService apnsPushService;
+    @Autowired
+    private ImPushRouter imPushRouter;
 
     @Autowired
     @Qualifier("taskScheduler")
@@ -642,9 +645,11 @@ public class IMServiceImpl implements IMService {
         String pendingToken = registerPendingPush(receiverId, message.getMsgId());
         boolean sent = sessionManager.sendPacket(receiverId, pushPacket);
         if (!sent) {
-            String deviceToken = sessionManager.getDeviceToken(receiverId);
-            if (StringUtil.isNotEmpty(deviceToken)) {
-                sendApns(message, deviceToken);
+            // 离线：按设备绑定路由到 APNs 或国内厂商通道。
+            // 无任何可用推送通路时跳过，避免为无绑定设备白查一次未读总数。
+            if (imPushRouter.isOfflinePushAvailable(receiverId)) {
+                imPushRouter.sendOfflinePush(receiverId, "新消息通知", buildPushBodySummary(message.getMsgType(), message.getContent()),
+                        message.getConversationId(), resolvePushBadge(receiverId));
             }
         } else if (pendingToken != null) {
             schedulePushFallback(message, pendingToken);
@@ -668,7 +673,7 @@ public class IMServiceImpl implements IMService {
     }
 
     private String registerPendingPush(String receiverId, String msgId) {
-        if (stringRedisTemplate == null || !apnsPushService.isClientAvailable()) return null;
+        if (stringRedisTemplate == null || !imPushRouter.isOfflinePushAvailable(receiverId)) return null;
         String token = sessionManager.getDeviceToken(receiverId);
         if (StringUtil.isEmpty(token)) return null;
         try {
@@ -702,7 +707,8 @@ public class IMServiceImpl implements IMService {
                     if (!Boolean.TRUE.equals(stringRedisTemplate.delete(pendingPushKey(receiverId, msgId)))) return;
                     if (messageMapper.countUnreadForPush(receiverId, msgId) == 0) return;
                     if (!token.equals(sessionManager.getDeviceToken(receiverId))) return;
-                    sendApns(message, token);
+                    imPushRouter.sendOfflinePush(receiverId, "新消息通知", buildPushBodySummary(message.getMsgType(), message.getContent()),
+                            message.getConversationId(), resolvePushBadge(receiverId));
                 } catch (Exception e) {
                     log.warn("IM 回执超时补推失败: msgId={}, err={}", msgId, e.getMessage());
                 }
@@ -710,12 +716,6 @@ public class IMServiceImpl implements IMService {
         } catch (Exception e) {
             log.warn("调度 IM 补推失败: msgId={}, err={}", msgId, e.getMessage());
         }
-    }
-
-    private void sendApns(ImMessage message, String token) {
-        String body = buildPushBodySummary(message.getMsgType(), message.getContent());
-        apnsPushService.sendPushNotification(token, "新消息通知", body, message.getConversationId(),
-                resolvePushBadge(message.getReceiverId()));
     }
 
     /**

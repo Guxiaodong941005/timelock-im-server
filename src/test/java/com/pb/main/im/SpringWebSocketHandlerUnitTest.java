@@ -189,11 +189,29 @@ public class SpringWebSocketHandlerUnitTest {
 
         handler.handleMessage(session, frame(IMCommand.AUTH, "seq-auth", data));
 
-        verify(sessionManager).bindSpringSession("user1001", session, "tokenLate");
+        verify(sessionManager).bindSpringSession("user1001", session, "tokenLate", null, null);
         JSONObject ack = lastSent(session);
         Assert.assertEquals(IMCommand.AUTH_ACK, ack.getIntValue("cmd"));
         Assert.assertEquals("sandbox", ack.getJSONObject("data").getString("apnsEnvironment"));
         Assert.assertEquals(0, ack.getIntValue("code"));
+        verify(session, never()).close();
+    }
+
+    @Test
+    public void testAuthWithAndroidPushChannelPassedToBinding() throws Exception {
+        WebSocketSession session = newSession("s-android");
+        when(imService.verifyToken("user1001", "jwt")).thenReturn(true);
+        JSONObject data = new JSONObject();
+        data.put("userId", "user1001");
+        data.put("token", "jwt");
+        data.put("deviceToken", "huawei-reg-token");
+        data.put("devicePlatform", "android");
+        data.put("pushChannel", "huawei");
+
+        handler.handleMessage(session, frame(IMCommand.AUTH, "seq-auth", data));
+
+        verify(sessionManager).bindSpringSession("user1001", session, "huawei-reg-token", "android", "huawei");
+        Assert.assertEquals(0, lastSent(session).getIntValue("code"));
         verify(session, never()).close();
     }
 
@@ -222,7 +240,7 @@ public class SpringWebSocketHandlerUnitTest {
 
         handler.handleMessage(session, frame(IMCommand.AUTH, "seq-auth2", data));
 
-        verify(sessionManager, never()).bindSpringSession(anyString(), any(), any());
+        verify(sessionManager, never()).bindSpringSession(anyString(), any(), any(), any(), any());
         verify(imService, never()).verifyToken(anyString(), anyString());
         Assert.assertEquals(1004, lastSent(session).getIntValue("code"));
         verify(session).close();

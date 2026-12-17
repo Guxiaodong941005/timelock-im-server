@@ -8,6 +8,7 @@
 - 消息幂等、会话内 seq 发号、事务落库
 - 在线/离线消息投递
 - APNs 补推与客户端送达确认
+- 国内 Android 厂商离线推送给路由：华为/荣耀/小米/OPPO/vivo/魅族六家通道直连 (不接 FCM、不依赖第三方聚合推送)，含鉴权令牌缓存、失效 token 摘除、异步发送
 - 已读回执、撤回、清空墓碑、7 天保留
 - 原环信 `HXService` 业务调用兼容层
 
@@ -23,6 +24,7 @@
 - `StringUtil`、`SensitiveWordFilter` 等工具类
 - MySQL/Redis 连接与 MyBatis-Plus 配置
 - APNs 凭证与环境变量
+- 国内厂商推送凭证 (`im.push.<channel>.*`) 与环境变量
 
 如果需要 Maven 依赖式接入，建议基于本仓库继续抽象独立 `timelock-im-server-sdk` module，而不是直接复制全部内部实现。
 
