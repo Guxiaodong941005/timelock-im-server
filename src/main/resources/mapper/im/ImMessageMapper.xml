@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.pb.main.im.mapper.ImMessageMapper">
+
+    <resultMap id="BaseResultMap" type="com.pb.main.im.entity.ImMessage">
+        <id column="id" property="id" />
+        <result column="msg_id" property="msgId" />
+        <result column="client_msg_id" property="clientMsgId" />
+        <result column="conversation_id" property="conversationId" />
+        <result column="sender_id" property="senderId" />
+        <result column="receiver_id" property="receiverId" />
+        <result column="msg_type" property="msgType" />
+        <result column="content" property="content" />
+        <result column="media_url" property="mediaUrl" />
+        <result column="media_duration" property="mediaDuration" />
+        <result column="media_width" property="mediaWidth" />
+        <result column="media_height" property="mediaHeight" />
+        <result column="plan_id" property="planId" />
+        <result column="plan_title" property="planTitle" />
+        <result column="plan_type" property="planType" />
+        <result column="plan_status_desc" property="planStatusDesc" />
+        <result column="ext_json" property="extJson" />
+        <result column="server_seq" property="serverSeq" />
+        <result column="created_at" property="createdAt" />
+    </resultMap>
+
+    <!-- 幂等插入消息明细 (唯一键冲突安全返回 0，避免事务被标记 rollback-only) -->
+    <insert id="insertIgnore" parameterType="com.pb.main.im.entity.ImMessage">
+        INSERT IGNORE INTO t_im_message (
+            msg_id, client_msg_id, conversation_id, sender_id, receiver_id,
+            msg_type, content, media_url, media_duration, media_width, media_height,
+            plan_id, plan_title, plan_type, plan_status_desc, ext_json,
+            server_seq, created_at
+        ) VALUES (
+            #{msgId}, #{clientMsgId}, #{conversationId}, #{senderId}, #{receiverId},
+            #{msgType}, #{content}, #{mediaUrl}, #{mediaDuration}, #{mediaWidth}, #{mediaHeight},
+            #{planId}, #{planTitle}, #{planType}, #{planStatusDesc}, #{extJson},
+            #{serverSeq}, #{createdAt}
+        )
+    </insert>
+
+</mapper>

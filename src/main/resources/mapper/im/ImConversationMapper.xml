@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.pb.main.im.mapper.ImConversationMapper">
+
+    <resultMap id="BaseResultMap" type="com.pb.main.im.entity.ImConversation">
+        <id column="id" property="id" />
+        <result column="user_id" property="userId" />
+        <result column="conversation_id" property="conversationId" />
+        <result column="peer_user_id" property="peerUserId" />
+        <result column="last_msg_id" property="lastMsgId" />
+        <result column="last_msg_content" property="lastMsgContent" />
+        <result column="last_msg_time" property="lastMsgTime" />
+        <result column="unread_count" property="unreadCount" />
+        <result column="is_top" property="isTop" />
+        <result column="read_seq" property="readSeq" />
+        <result column="cleared_before_seq" property="clearedBeforeSeq" />
+        <result column="updated_at" property="updatedAt" />
+    </resultMap>
+
+    <!-- 接收方会话原子更新 (插入或未读数 +1) -->
+    <insert id="upsertReceiverConversation">
+        INSERT INTO t_im_conversation (
+            user_id, conversation_id, peer_user_id, last_msg_id, last_msg_content,
+            last_msg_time, unread_count, is_top, read_seq, updated_at
+        ) VALUES (
+            #{userId}, #{conversationId}, #{peerUserId}, #{lastMsgId}, #{lastMsgContent},
+            #{lastMsgTime}, 1, 0, 0, NOW()
+        ) ON DUPLICATE KEY UPDATE
+            peer_user_id = VALUES(peer_user_id),
+            last_msg_id = VALUES(last_msg_id),
+            last_msg_content = VALUES(last_msg_content),
+            last_msg_time = VALUES(last_msg_time),
+            unread_count = unread_count + 1,
+            updated_at = NOW()
+    </insert>
+
+    <!-- 发送方会话原子更新 (插入或更新已读 seq，未读数不自增) -->
+    <insert id="upsertSenderConversation">
+        INSERT INTO t_im_conversation (
+            user_id, conversation_id, peer_user_id, last_msg_id, last_msg_content,
+            last_msg_time, unread_count, is_top, read_seq, updated_at
+        ) VALUES (
+            #{userId}, #{conversationId}, #{peerUserId}, #{lastMsgId}, #{lastMsgContent},
+            #{lastMsgTime}, 0, 0, #{readSeq}, NOW()
+        ) ON DUPLICATE KEY UPDATE
+            peer_user_id = VALUES(peer_user_id),
+            last_msg_id = VALUES(last_msg_id),
+            last_msg_content = VALUES(last_msg_content),
+            last_msg_time = VALUES(last_msg_time),
+            read_seq = CASE WHEN #{readSeq} > read_seq THEN #{readSeq} ELSE read_seq END,
+            updated_at = NOW()
+    </insert>
+
+    <!-- 标记会话已读 -->
+    <update id="markRead">
+        UPDATE t_im_conversation
+        SET unread_count = 0,
+            read_seq = CASE WHEN #{readSeq} > read_seq THEN #{readSeq} ELSE read_seq END,
+            updated_at = NOW()
+        WHERE user_id = #{userId} AND conversation_id = #{conversationId}
+    </update>
+
+    <!-- 撤回消息时更新最后消息摘要 -->
+    <update id="updateLastMsgContentOnRevoke">
+        UPDATE t_im_conversation
+        SET last_msg_content = #{newContent},
+            updated_at = NOW()
+        WHERE conversation_id = #{conversationId} AND last_msg_id = #{msgId}
+    </update>
+
+    <!-- 清理过期会话的最后一条消息摘要 -->
+    <update id="clearExpiredConversationSummary">
+        UPDATE t_im_conversation
+        SET last_msg_content = '',
+            last_msg_id = '',
+            last_msg_time = 0,
+            unread_count = 0,
+            updated_at = NOW()
+        WHERE last_msg_time &gt; 0 AND last_msg_time &lt; #{expiredThreshold}
+    </update>
+
+    <!-- 更新会话置顶状态 -->
+    <update id="updatePinStatus">
+        UPDATE t_im_conversation
+        SET is_top = #{isTop},
+            updated_at = NOW()
+        WHERE user_id = #{userId} AND conversation_id = #{conversationId}
+    </update>
+
+    <!-- 删除指定用户的会话 -->
+    <delete id="deleteConversation">
+        DELETE FROM t_im_conversation
+        WHERE user_id = #{userId} AND conversation_id = #{conversationId}
+    </delete>
+
+    <!-- 查询当前已读位置 -->
+    <select id="selectReadSeq" resultType="java.lang.Long">
+        SELECT read_seq FROM t_im_conversation
+        WHERE user_id = #{userId} AND conversation_id = #{conversationId}
+        LIMIT 1
+    </select>
+
+    <!-- 查询清空墓碑 -->
+    <select id="selectClearedBeforeSeq" resultType="java.lang.Long">
+        SELECT IFNULL(cleared_before_seq, 0) FROM t_im_conversation
+        WHERE user_id = #{userId} AND conversation_id = #{conversationId}
+        LIMIT 1
+    </select>
+
+    <!-- 查询用户全部非零墓碑 -->
+    <select id="selectClearedTombstones" resultMap="BaseResultMap">
+        SELECT conversation_id, cleared_before_seq
+        FROM t_im_conversation
+        WHERE user_id = #{userId} AND cleared_before_seq &gt; 0
+    </select>
+
+    <!-- 清空墓碑推进 (事务内先查 MAX(server_seq) 后以此值落库) -->
+    <update id="clearHistory">
+        UPDATE t_im_conversation
+        SET cleared_before_seq = GREATEST(IFNULL(cleared_before_seq, 0), #{clearedSeq}),
+            read_seq = GREATEST(IFNULL(read_seq, 0), #{clearedSeq}),
+            unread_count = 0,
+            last_msg_id = '',
+            last_msg_content = '',
+            last_msg_time = 0,
+            updated_at = NOW()
+        WHERE user_id = #{userId} AND conversation_id = #{conversationId}
+    </update>
+
+</mapper>
